@@ -15,6 +15,15 @@ export interface TranscribeOptions {
   localOnly?: boolean;
 }
 
+// Thrown when the endpoint responds with a non-OK status (e.g. 400/401/429).
+// These are API-level errors that must surface to the caller, not be masked
+// by an on-device fallback.
+class CloudApiError extends Error {
+  constructor(readonly status: number) {
+    super(`transcription failed: ${status}`);
+  }
+}
+
 // Cloud transcription via the hosted whisper endpoint.
 async function transcribeCloud(audio: ArrayBuffer, model: TranscriptionModel): Promise<string> {
   const res = await fetch('https://api.voice-notes.dev/transcribe', {
@@ -22,7 +31,7 @@ async function transcribeCloud(audio: ArrayBuffer, model: TranscriptionModel): P
     headers: { 'Content-Type': 'application/octet-stream', 'X-Model': model },
     body: audio,
   });
-  if (!res.ok) throw new Error(`transcription failed: ${res.status}`);
+  if (!res.ok) throw new CloudApiError(res.status);
   const { text } = (await res.json()) as { text: string };
   return text;
 }
@@ -40,7 +49,9 @@ export async function transcribe(audio: ArrayBuffer, opts: TranscribeOptions): P
   try {
     return await transcribeCloud(audio, opts.model);
   } catch (err) {
-    // Network/endpoint failure: fall back to the on-device runner.
+    // Only network failures (fetch rejection/timeout) fall back to on-device.
+    // API-level errors (non-OK responses) must surface to the caller.
+    if (err instanceof CloudApiError) throw err;
     console.warn('cloud transcription failed, falling back to on-device:', err);
     return transcribeOnDevice(audio, opts.model);
   }
